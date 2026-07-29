@@ -122,6 +122,7 @@ if __name__ == "__main__":
     # Keep HF eval_strategy="no"; EvalLossCallback uses these for periodic val loss.
     config.training.eval_steps = ft_config.eval_steps
     config.training.eval_max_batches = ft_config.eval_max_batches
+    config.training.eval_batch_size = ft_config.eval_batch_size
 
     config.data.shard_size = ft_config.shard_size
     config.data.episode_sampling_rate = ft_config.episode_sampling_rate

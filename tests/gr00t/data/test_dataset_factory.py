@@ -40,12 +40,17 @@ def _make_mock_config():
     config.data.allow_padding = False
     config.data.num_shards_per_epoch = 100
     config.data.override_pretraining_statistics = False
+    config.data.ds_weights_alpha = None
+    config.training.num_gpus = 1
 
     # Single dataset spec
     dataset_spec = MagicMock()
     dataset_spec.dataset_paths = ["/fake/dataset_path"]
     dataset_spec.embodiment_tag = "new_embodiment"
     dataset_spec.mix_ratio = 1.0
+    # Explicitly unset: a MagicMock attribute is truthy, which would send
+    # DatasetFactory.build down the EvalLossCallback branch.
+    dataset_spec.val_dataset_path = None
     config.data.datasets = [dataset_spec]
 
     config.data.modality_configs = {
@@ -57,6 +62,38 @@ def _make_mock_config():
         }
     }
     return config
+
+
+def _make_mock_dataset():
+    """A stand-in ShardedSingleStepDataset with usable stats and shard lengths."""
+    mock_dataset = MagicMock()
+    mock_dataset.__len__ = MagicMock(return_value=10)
+    mock_dataset.shard_lengths = np.full(10, 100)
+    mock_dataset.get_shard_length = MagicMock(return_value=100)
+    mock_dataset.embodiment_tag = type("ET", (), {"value": "new_embodiment"})()
+    mock_dataset.get_dataset_statistics.return_value = {
+        "state": {
+            "x": {
+                "min": [0.0],
+                "max": [1.0],
+                "mean": [0.5],
+                "std": [0.2],
+                "q01": [0.05],
+                "q99": [0.95],
+            }
+        },
+        "action": {
+            "x": {
+                "min": [-1.0],
+                "max": [1.0],
+                "mean": [0.0],
+                "std": [0.3],
+                "q01": [-0.9],
+                "q99": [0.9],
+            }
+        },
+    }
+    return mock_dataset
 
 
 class TestDatasetFactory:
@@ -77,33 +114,7 @@ class TestDatasetFactory:
         mock_processor = MagicMock()
         mock_processor.set_statistics = MagicMock()
 
-        mock_dataset = MagicMock()
-        mock_dataset.__len__ = MagicMock(return_value=10)
-        mock_dataset.shard_lengths = np.full(10, 100)
-        mock_dataset.get_shard_length = MagicMock(return_value=100)
-        mock_dataset.embodiment_tag = type("ET", (), {"value": "new_embodiment"})()
-        mock_dataset.get_dataset_statistics.return_value = {
-            "state": {
-                "x": {
-                    "min": [0.0],
-                    "max": [1.0],
-                    "mean": [0.5],
-                    "std": [0.2],
-                    "q01": [0.05],
-                    "q99": [0.95],
-                }
-            },
-            "action": {
-                "x": {
-                    "min": [-1.0],
-                    "max": [1.0],
-                    "mean": [0.0],
-                    "std": [0.3],
-                    "q01": [-0.9],
-                    "q99": [0.9],
-                }
-            },
-        }
+        mock_dataset = _make_mock_dataset()
 
         with (
             patch("gr00t.data.dataset.factory.generate_stats"),
@@ -116,11 +127,41 @@ class TestDatasetFactory:
         assert train_ds is not None
         assert eval_ds is None
 
+    def test_build_creates_eval_dataset_and_restores_train_statistics(self):
+        """A val path yields an eval mixture without leaving val stats behind.
+
+        Both mixtures share one processor and each ``__init__`` pushes its own
+        merged statistics into it, so the eval build must not leave the val
+        statistics on the processor the *train* data is normalized with.
+        """
+        from gr00t.data.dataset.factory import DatasetFactory
+
+        config = _make_mock_config()
+        config.data.datasets[0].val_dataset_path = "/fake/val_path"
+        factory = DatasetFactory(config)
+        mock_processor = MagicMock()
+        mock_dataset = _make_mock_dataset()
+
+        with (
+            patch("gr00t.data.dataset.factory.generate_stats"),
+            patch("gr00t.data.dataset.factory.generate_rel_stats"),
+            patch("gr00t.data.dataset.factory.ShardedSingleStepDataset", return_value=mock_dataset),
+            patch("torch.distributed.is_initialized", return_value=False),
+        ):
+            train_ds, eval_ds = factory.build(mock_processor)
+
+        assert eval_ds is not None
+        assert eval_ds is not train_ds
+        # Eval mixture must not be the last writer of the processor statistics.
+        last_call = mock_processor.set_statistics.call_args
+        assert last_call.args[0] == train_ds.get_dataset_statistics()
+        assert last_call.kwargs == {"override": True}
+
     def test_build_rejects_eval_strategy(self):
         from gr00t.data.dataset.factory import DatasetFactory
 
         config = _make_mock_config()
         config.training.eval_strategy = "steps"
         factory = DatasetFactory(config)
-        with pytest.raises(AssertionError, match="does not support evaluation"):
+        with pytest.raises(ValueError, match="does not support HF native evaluation"):
             factory.build(MagicMock())

@@ -54,6 +54,10 @@ class FinetuneConfig:
     eval_max_batches: int = 32
     """Max val batches to average per EvalLossCallback round."""
 
+    eval_batch_size: int = 2
+    """Per-rank batch size for those val batches. Together with eval_max_batches
+    this fixes the val sample count (and the host memory the cached batches hold)."""
+
     # --- Model Tuning Flags ---
     tune_llm: bool = False
     """If True, fine-tune the language model (LLM) backbone during training."""

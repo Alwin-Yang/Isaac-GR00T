@@ -333,11 +333,13 @@ def run(config: Config):
                 max_batches=config.training.eval_max_batches,
                 batch_size=config.training.eval_batch_size,
                 data_collator=data_collator,
+                # Needed to disable train-time image augmentation / state dropout
+                # while measuring eval_loss; model.eval() does not reach the processor.
+                processor=processor,
             )
         )
         logging.info(
-            "EvalLossCallback enabled: every %d steps, up to %d val batches "
-            "(HF eval_strategy=%s)",
+            "EvalLossCallback enabled: every %d steps, up to %d val batches (HF eval_strategy=%s)",
             config.training.eval_steps,
             config.training.eval_max_batches,
             config.training.eval_strategy,

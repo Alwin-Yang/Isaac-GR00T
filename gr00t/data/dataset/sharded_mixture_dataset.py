@@ -484,6 +484,25 @@ class ShardedMixtureDataset(IterableDataset):
         """Delete the current cached shard to free memory."""
         del self.curr_shard
 
+    def release_cache(self):
+        """Release the cached shard and the prefetch thread.
+
+        ``__iter__`` is an infinite generator, so a consumer that stops early
+        (e.g. ``EvalLossCallback`` taking a fixed number of batches) never
+        reaches ``delete_cached_shard``: the fully-transformed shard and the
+        in-flight prefetch ``Future`` would stay resident for the rest of the
+        run. Call this after a deliberately partial pass. Iterating again
+        afterwards is safe — ``__iter__`` rebuilds the executor and schedule.
+        """
+        executor, self._executor = self._executor, None
+        self._cache_job = None
+        self.curr_shard = None
+        if executor is not None:
+            # Don't join: an in-flight shard load would block for its full
+            # duration. Dropping the Future above lets its result be collected
+            # as soon as the worker thread finishes on its own.
+            executor.shutdown(wait=False)
+
     def reset_seed(self, seed: int):
         """
         Reset the random seed and regenerate sampling schedules.
