@@ -32,7 +32,11 @@ from gr00t.configs.training.training_config import check_resume_compatibility
 
 # Use custom trainer that profiles data loading & forward times
 from gr00t.experiment.trainer import Gr00tTrainer, ProfCallback
-from gr00t.experiment.utils import BestMetricCheckpointCallback, CheckpointFormatCallback
+from gr00t.experiment.utils import (
+    BestMetricCheckpointCallback,
+    CheckpointFormatCallback,
+    EvalLossCallback,
+)
 from gr00t.model import MODEL_REGISTRY
 from gr00t.utils.dist_utils import run_on_rank0, run_or_wait_on_rank0
 from gr00t.utils.initial_actions import INITIAL_ACTIONS_FILENAME, save_initial_actions
@@ -319,6 +323,25 @@ def run(config: Config):
             processor_dir=processor_dir,
         )
     )
+
+    if eval_dataset is not None:
+        trainer.add_callback(
+            EvalLossCallback(
+                trainer=trainer,
+                eval_dataset=eval_dataset,
+                eval_steps=config.training.eval_steps,
+                max_batches=config.training.eval_max_batches,
+                batch_size=config.training.eval_batch_size,
+                data_collator=data_collator,
+            )
+        )
+        logging.info(
+            "EvalLossCallback enabled: every %d steps, up to %d val batches "
+            "(HF eval_strategy=%s)",
+            config.training.eval_steps,
+            config.training.eval_max_batches,
+            config.training.eval_strategy,
+        )
 
     if config.training.save_best_eval_metric_name != "":
         trainer.add_callback(

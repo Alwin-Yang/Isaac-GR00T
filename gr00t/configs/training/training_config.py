@@ -82,10 +82,12 @@ class TrainingConfig:
     max_concurrent_uploads: int = 2
 
     # Evaluation
-    eval_strategy: str = "no"  # no, steps, epoch
+    eval_strategy: str = "no"  # no, steps, epoch — keep "no" for sharded IterableDatasets
     eval_steps: int = 500
     eval_set_split_ratio: float = 0.1
     eval_batch_size: int = 2
+    eval_max_batches: int = 32
+    """Max val batches per EvalLossCallback round (HF native eval stays off)."""
     save_best_eval_metric_name: str = ""
     save_best_eval_metric_greater_is_better: bool = True
 

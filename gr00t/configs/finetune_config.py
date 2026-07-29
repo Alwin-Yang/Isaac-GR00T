@@ -45,6 +45,15 @@ class FinetuneConfig:
     If None, use the pre-registered modality config in `gr00t/configs/data/embodiment_configs.py`. 
     """
 
+    eval_dataset_path: str | None = None
+    """Optional val dataset root for EvalLossCallback (periodic eval_loss logging)."""
+
+    eval_steps: int = 500
+    """Run EvalLossCallback every N training steps when eval_dataset_path is set."""
+
+    eval_max_batches: int = 32
+    """Max val batches to average per EvalLossCallback round."""
+
     # --- Model Tuning Flags ---
     tune_llm: bool = False
     """If True, fine-tune the language model (LLM) backbone during training."""

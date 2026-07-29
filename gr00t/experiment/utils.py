@@ -208,3 +208,102 @@ class BestMetricCheckpointCallback(TrainerCallback):
                     shutil.rmtree(self._best_checkpoint_dir)
 
                 self._best_checkpoint_dir = str(best_checkpoint_dir)
+
+
+class EvalLossCallback(TrainerCallback):
+    """Periodically compute eval loss on a fixed number of val batches.
+
+    Keeps HF ``eval_strategy="no"`` (sharded IterableDataset is infinite and
+    incompatible with the native eval loop). All ranks run the same number of
+    forwards so DeepSpeed / DDP collectives stay in sync; the mean loss is
+    all-reduced then logged as ``eval_loss``.
+    """
+
+    def __init__(
+        self,
+        trainer: Trainer,
+        eval_dataset,
+        *,
+        eval_steps: int = 500,
+        max_batches: int = 32,
+        batch_size: int = 2,
+        data_collator=None,
+    ):
+        if eval_steps < 1:
+            raise ValueError(f"eval_steps must be >= 1, got {eval_steps}")
+        if max_batches < 1:
+            raise ValueError(f"max_batches must be >= 1, got {max_batches}")
+        self._trainer = trainer
+        self.eval_dataset = eval_dataset
+        self.eval_steps = eval_steps
+        self.max_batches = max_batches
+        self.batch_size = batch_size
+        self.data_collator = data_collator
+        self._dataloader = None
+
+    def _get_dataloader(self):
+        if self._dataloader is None:
+            collator = self.data_collator or self._trainer.data_collator
+            self._dataloader = torch.utils.data.DataLoader(
+                self.eval_dataset,
+                batch_size=self.batch_size,
+                collate_fn=collator,
+                num_workers=0,
+                pin_memory=False,
+            )
+        return self._dataloader
+
+    def on_step_end(
+        self,
+        args: TrainingArguments,
+        state: TrainerState,
+        control: TrainerControl,
+        model=None,
+        **kwargs,
+    ):
+        if state.global_step <= 0 or state.global_step % self.eval_steps != 0:
+            return
+        if model is None:
+            return
+
+        was_training = model.training
+        model.eval()
+        dataloader = self._get_dataloader()
+        losses: list[torch.Tensor] = []
+
+        try:
+            with torch.no_grad():
+                for i, batch in enumerate(dataloader):
+                    if i >= self.max_batches:
+                        break
+                    batch = self._trainer._prepare_inputs(batch)
+                    loss = self._trainer.compute_loss(model, batch)
+                    if isinstance(loss, tuple):
+                        loss = loss[0]
+                    losses.append(loss.detach())
+        finally:
+            if was_training:
+                model.train()
+
+        if not losses:
+            logger.warning(
+                "EvalLossCallback: no batches produced at step %d; skipping",
+                state.global_step,
+            )
+            return
+
+        loss_mean = torch.stack(losses).mean()
+        if dist.is_available() and dist.is_initialized():
+            # Average across ranks so every process logs the same value.
+            gathered = self._trainer._nested_gather(loss_mean.reshape(1))
+            loss_mean = gathered.mean()
+
+        loss_value = float(loss_mean.item())
+        self._trainer.log({"eval_loss": loss_value})
+        if state.is_world_process_zero:
+            logger.info(
+                "Step %d — eval_loss=%.6f (%d batches/rank)",
+                state.global_step,
+                loss_value,
+                len(losses),
+            )
