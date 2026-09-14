@@ -1,0 +1,123 @@
+version: "3"
+
+vars:
+  UPSTREAM_URL: https://github.com/NVIDIA/Isaac-GR00T.git
+  MAIN_BRANCH: main
+  DEV_BRANCH: gr00t-pipeline
+
+tasks:
+  default:
+    desc: List the available repository tasks
+    silent: true
+    cmds:
+      - task --list
+
+  git:require-clean:
+    internal: true
+    silent: true
+    cmds:
+      - |
+        if test -n "$(git status --porcelain)"; then
+          echo "Working tree is not clean; commit or stash changes first." >&2
+          exit 1
+        fi
+
+  git:setup:
+    aliases: [setup]
+    desc: Configure the NVIDIA upstream remote and fetch both remotes
+    preconditions:
+      - sh: git rev-parse --is-inside-work-tree
+        msg: Run this task inside the Isaac-GR00T Git repository.
+      - sh: git remote get-url origin
+        msg: The origin remote is missing; configure your fork as origin first.
+    cmds:
+      - |
+        if git remote get-url upstream >/dev/null 2>&1; then
+          git remote set-url upstream "{{.UPSTREAM_URL}}"
+        else
+          git remote add upstream "{{.UPSTREAM_URL}}"
+        fi
+      - git fetch upstream --prune
+      - git fetch origin --prune
+      - git branch --set-upstream-to=upstream/{{.MAIN_BRANCH}} {{.MAIN_BRANCH}}
+      - git remote -v
+
+  git:status:
+    aliases: [status]
+    desc: Show the current branch, tracking branches, and main divergence
+    cmds:
+      - git status --short --branch
+      - git branch -vv
+      - |
+        if git show-ref --verify --quiet refs/remotes/upstream/{{.MAIN_BRANCH}}; then
+          git rev-list --left-right --count {{.MAIN_BRANCH}}...upstream/{{.MAIN_BRANCH}}
+        else
+          echo "upstream/{{.MAIN_BRANCH}} is not available; run 'task setup' first." >&2
+          exit 1
+        fi
+
+  git:sync-main:
+    aliases: [sync-main]
+    desc: Fast-forward main from NVIDIA and mirror it to your fork
+    cmds:
+      - task: git:require-clean
+      - task: git:setup
+      - |
+        current_branch="$(git branch --show-current)"
+        if test "$current_branch" != "{{.MAIN_BRANCH}}"; then
+          echo "Switch to {{.MAIN_BRANCH}} before running this task." >&2
+          exit 1
+        fi
+        git merge --ff-only upstream/{{.MAIN_BRANCH}}
+        git push origin {{.MAIN_BRANCH}}
+
+  git:branch:
+    aliases: [branch]
+    desc: Create or check out a development branch from the latest main
+    vars:
+      TARGET_BRANCH: '{{.BRANCH | default .DEV_BRANCH}}'
+    env:
+      TARGET_BRANCH: "{{.TARGET_BRANCH}}"
+    cmds:
+      - task: git:require-clean
+      - task: git:setup
+      - |
+        git check-ref-format --branch "$TARGET_BRANCH" >/dev/null
+        if test "$TARGET_BRANCH" = "{{.MAIN_BRANCH}}"; then
+          echo "Choose a development branch name other than {{.MAIN_BRANCH}}." >&2
+          exit 1
+        fi
+
+        git switch {{.MAIN_BRANCH}}
+        git merge --ff-only upstream/{{.MAIN_BRANCH}}
+        git push origin {{.MAIN_BRANCH}}
+
+        if git show-ref --verify --quiet "refs/heads/$TARGET_BRANCH"; then
+          git switch "$TARGET_BRANCH"
+        elif git show-ref --verify --quiet "refs/remotes/origin/$TARGET_BRANCH"; then
+          git switch --track "origin/$TARGET_BRANCH"
+        else
+          git switch -c "$TARGET_BRANCH" {{.MAIN_BRANCH}}
+        fi
+
+        git push -u origin "$TARGET_BRANCH"
+
+  git:sync-branch:
+    aliases: [sync-branch]
+    desc: Rebase the current development branch onto NVIDIA main and push it
+    cmds:
+      - task: git:require-clean
+      - task: git:setup
+      - |
+        current_branch="$(git branch --show-current)"
+        if test -z "$current_branch"; then
+          echo "Detached HEAD is not supported; switch to a development branch first." >&2
+          exit 1
+        fi
+        if test "$current_branch" = "{{.MAIN_BRANCH}}"; then
+          echo "Use 'task sync-main' while on {{.MAIN_BRANCH}}." >&2
+          exit 1
+        fi
+
+        git rebase upstream/{{.MAIN_BRANCH}}
+        git push --force-with-lease -u origin "$current_branch"
