@@ -58,17 +58,19 @@ if __name__ == "__main__":
 
     dataset_paths = [path for path in ft_config.dataset_path.split(os.pathsep) if path]
 
+    dataset_spec: dict = {
+        "dataset_paths": dataset_paths,
+        "mix_ratio": 1.0,
+        "embodiment_tag": embodiment_tag,
+    }
+    if ft_config.eval_dataset_path:
+        dataset_spec["val_dataset_path"] = ft_config.eval_dataset_path
+
     config = get_default_config().load_dict(
         {
             "data": {
                 "download_cache": False,
-                "datasets": [
-                    {
-                        "dataset_paths": dataset_paths,
-                        "mix_ratio": 1.0,
-                        "embodiment_tag": embodiment_tag,
-                    }
-                ],
+                "datasets": [dataset_spec],
             }
         }
     )
@@ -117,6 +119,10 @@ if __name__ == "__main__":
     config.training.weight_decay = ft_config.weight_decay
     config.training.warmup_ratio = ft_config.warmup_ratio
     config.training.wandb_project = ft_config.wandb_project
+    # Keep HF eval_strategy="no"; EvalLossCallback uses these for periodic val loss.
+    config.training.eval_steps = ft_config.eval_steps
+    config.training.eval_max_batches = ft_config.eval_max_batches
+    config.training.eval_batch_size = ft_config.eval_batch_size
 
     config.data.shard_size = ft_config.shard_size
     config.data.episode_sampling_rate = ft_config.episode_sampling_rate
